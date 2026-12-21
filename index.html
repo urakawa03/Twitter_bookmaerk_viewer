@@ -671,11 +671,18 @@ function parseCreatedAt(raw){
   return { ts: 0, disp: raw, tz: '' };
 }
 
-/* 罠③: media 自身を指す t.co を本文から除去 */
+/* 罠③: media 自身を指す t.co を本文から除去
+   2026年12月の X 新 Web アプリ以降のエクスポートは media に url（t.co）が入らない。
+   そのときは、メディアの t.co が本文末尾に付く X の仕様に頼り、末尾の t.co を1つだけ落とす */
 function stripMediaLinks(text, media){
   let out = text;
-  for (const m of media){
-    if (m && m.url) out = out.split(m.url).join('');
+  const list = (media || []).filter(Boolean);
+  if (list.some(m => m.url)){
+    for (const m of list){
+      if (m.url) out = out.split(m.url).join('');
+    }
+  } else if (list.length){
+    out = out.replace(/\s*https:\/\/t\.co\/[A-Za-z0-9]+\s*$/, '');
   }
   return out.replace(/[ \t]+$/gm, '').trim();
 }
@@ -1081,7 +1088,10 @@ function normalizeRecord(rec){
 
 /* ================= GraphQL metadata → qd 抽出 ================= */
 function extractQd(metadata){
-  let r = metadata && metadata.quoted_status_result && metadata.quoted_status_result.result;
+  if (!metadata) return null;
+  /* 新 Web アプリ（2026年12月〜）は quoted_tweet_results、旧形式は quoted_status_result */
+  const r = (metadata.quoted_tweet_results && metadata.quoted_tweet_results.result)
+         || (metadata.quoted_status_result && metadata.quoted_status_result.result);
   if (!r) return null;
   return tweetResultToQd(r);
 }
@@ -1092,9 +1102,12 @@ function tweetResultToQd(r){
   }
   const legacy = r.legacy || {};
   const id = r.rest_id || legacy.id_str || '';
+  /* 新 Web アプリは本文を details.full_text に持つ（legacy はほぼ空） */
+  const details = r.details || null;
+  const shortText = (details && details.full_text) ?? legacy.full_text ?? '';
   /* 長文対応: note_tweet 優先 */
   let text = (r.note_tweet && r.note_tweet.note_tweet_results && r.note_tweet.note_tweet_results.result
-              && r.note_tweet.note_tweet_results.result.text) ?? legacy.full_text ?? '';
+              && r.note_tweet.note_tweet_results.result.text) ?? shortText;
   text = decodeEntities(text);
   /* ユーザー: user.legacy 優先、新 API の user.core にも両対応 */
   const u = (r.core && r.core.user_results && r.core.user_results.result) || {};
@@ -1102,9 +1115,14 @@ function tweetResultToQd(r){
   const screen_name = ul.screen_name || uc.screen_name || '';
   const name = ul.name || uc.name || '';
   const avatar = ul.profile_image_url_https || (u.avatar && u.avatar.image_url) || '';
-  /* メディア: extended_entities 優先、video は mp4 最大ビットレート */
-  const rawMedia = (legacy.extended_entities && legacy.extended_entities.media)
+  /* メディア: 新 Web アプリは media_entities2、旧形式は extended_entities 優先。video は mp4 最大ビットレート */
+  const rawMedia = details ? (r.media_entities2 || [])
+                : (legacy.extended_entities && legacy.extended_entities.media)
                 || (legacy.entities && legacy.entities.media) || [];
+  /* 新形式のメディアは url（t.co）を持たないので、indices で本文から切り出す */
+  const shortChars = Array.from(String(shortText));
+  const mediaUrl = m => m.url
+    || (Array.isArray(m.indices) ? shortChars.slice(m.indices[0], m.indices[1]).join('') : '');
   const media = rawMedia.map(m => {
     let original = m.media_url_https || '';
     if ((m.type === 'video' || m.type === 'animated_gif') && m.video_info && Array.isArray(m.video_info.variants)){
@@ -1113,7 +1131,8 @@ function tweetResultToQd(r){
         .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
       if (mp4s[0]) original = mp4s[0].url;
     }
-    return { type: m.type || 'photo', url: m.url || '', thumbnail: m.media_url_https || '', original };
+    const url = mediaUrl(m);
+    return { type: m.type || 'photo', url: /^https:\/\/t\.co\//.test(url) ? url : '', thumbnail: m.media_url_https || '', original };
   });
   return {
     id,

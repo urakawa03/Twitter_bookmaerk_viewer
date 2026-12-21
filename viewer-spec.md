@@ -15,7 +15,7 @@ twitter-web-exporter がエクスポートした X（旧Twitter）ブックマ�
 | id | string | ツイートID。**重複排除の主キー**（url ではなく id を使う） |
 | created_at | string | `2026-08-16 10:30:17 +09:00` 形式。**下記の罠①参照** |
 | full_text | string | 本文。**罠②参照** |
-| media | JSON文字列 | `[{"type","url","thumbnail","original"}]` の配列。空は `[]`。罠③参照 |
+| media | JSON文字列 | `[{"type","url","thumbnail","original"}]` の配列。空は `[]`。罠③参照。**新 Web アプリ以降のエクスポートでは `url` が入らない**（このときは本文末尾の t.co を1つだけメディアのリンクとして落とす） |
 | screen_name | string | @なしのハンドル |
 | name | string | 表示名 |
 | profile_image_url | string | アバターURL（404になり得る） |
@@ -34,6 +34,7 @@ twitter-web-exporter がエクスポートした X（旧Twitter）ブックマ�
 2. **full_text のエスケープ**: 改行が実際の改行ではなく**リテラル2文字の `\n`**（`\t` も同様）で入っている。表示前にアンエスケープ必須。3連以上の改行は2つに圧縮。
 3. **media と t.co の関係**: 本文末尾の t.co リンクのうち、media 配列の `url` と一致するものは**メディア自身を指すだけなので本文から除去**する。実体は `original`（原寸）を使い、`thumbnail` はサムネイル用。`type` は `photo` / `video` / `animated_gif`。video の `original` は mp4 直リンク。一致しない t.co は外部リンクなので残す（短縮の展開はスコープ外）。
 4. **引用・返信の扱い（CSV と JSON で異なる）**: CSV には引用元の**裸の ID しか入らない**ため本文は復元不能で、`https://x.com/i/status/{id}` へのリンク＋プレースホルダ表示になる。一方、**JSON エクスポートで「Include all metadata」を有効にすると、各レコードの `metadata` に GraphQL の生 Tweet オブジェクトが丸ごと入り、`metadata.quoted_status_result.result` に引用元の全文・作者・メディアが含まれる**（エクスポーターのソースコード `src/components/modals/export-data.tsx` と `src/types/tweet.ts` で確認済み）。引用の入れ子表示はこの JSON 経由で実現する。抽出時の注意: 本文は `note_tweet.note_tweet_results.result.text ?? legacy.full_text`（長文対応）、メディアは `legacy.extended_entities.media` 優先、動画は `video_info.variants` から `video/mp4` の最大ビットレートを選ぶ、`TweetWithVisibilityResults` は `.tweet` を1段剥がす、`TweetTombstone` / `TweetUnavailable` は「削除済み・非公開」表示にする。ユーザーの `screen_name` / `name` は `user.legacy` 配下（新 API では `user.core` 配下の場合あり、両対応）。
+   **2026年12月の X 新 Web アプリ以降**（エクスポーター 1.5.0 系）は生 Tweet の形が変わる: 引用は `quoted_tweet_results.result`、本文は `details.full_text`（`legacy` はほぼ空）、メディアは `media_entities2`。新形式のメディアは `url`（t.co）を持たないので、`indices` で本文から t.co を切り出す。旧形式と両対応する。
 5. **メディアの死**: 元ツイート削除で画像が 404 を返す。壊れた画像は枠ごと非表示にする（onerror 等）。
 6. **重複**: 同一 CSV 内の重複はないが、**エクスポートを重ねると期間が被る**。id で突合し、新規のみ追加。
 
